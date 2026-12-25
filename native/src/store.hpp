@@ -8,19 +8,19 @@
 
 namespace CSR
 {
-    constexpr int Members = 8, Places = 6, Sets = 4;
+    constexpr int Members = 8, Places = 6, Sets = 6;
     constexpr int Rows[4] = {4, 1, 5, 2};                   // the game's place of each row: square, triangle, circle, cross
     constexpr const char* RowNames[4] = {"square", "triangle", "circle", "cross"};
 
     struct Store
     {
-        int32_t id[Members][Sets + 1][Places]{};            // set 1 up, 2 right, 3 down, 4 left; 0 is never used
+        int32_t id[Members][Sets + 1][Places]{};            // set 1 up, 2 right, 3 down, 4 left, 5 L2, 6 R2; 0 is never used
         uint8_t magnify[Members][Sets + 1][Places]{};
 
         std::string Write() const
         {
             std::string s = "# Combat Shortcuts: the extra sets, written by the mod. Change them in the game's Battle Settings.\n"
-                            "# member  set (1 up, 2 right, 3 down, 4 left)  button  ability  Magnify\n";
+                            "# member  set (1 up, 2 right, 3 down, 4 left, 5 L2, 6 R2)  button  ability  Magnify\n";
             char b[80];
             for (int m = 0; m < Members; ++m)
                 for (int k = 1; k <= Sets; ++k)
@@ -52,10 +52,16 @@ namespace CSR
         }
     };
 
+    // What holding L2 or R2 does. A tap is the ally's command menu in all three.
+    enum class Hold { Off = 0, Ally = 1, Own = 2 };     // the game's own; that ally's shortcuts; two more sets for the character in play
+    // The next page in Battle Settings. Sets 5 and 6 have a page only while something opens them.
+    inline int NextPage(int set, Hold hold) { return set + 1 > (hold == Hold::Own ? Sets : 4) ? 0 : set + 1; }
+
     struct Settings
     {
         bool enabled = true;
         char magnify_key = 'U';         // with the shortcut list held open; 0 = none
+        Hold hold = Hold::Ally;
         bool log = false;               // write every button and set in battle to the log
         bool operator==(const Settings&) const = default;
     };
@@ -72,6 +78,7 @@ namespace CSR
             if (eq == std::string::npos) continue;
             const std::string key = w.substr(0, eq), v = w.substr(eq + 1);
             if (key == "enabled") s.enabled = v != "0" && v != "off" && v != "false" && v != "no";
+            else if (key == "triggerhold") s.hold = v == "off" || v == "0" ? Hold::Off : v == "own" || v == "2" ? Hold::Own : Hold::Ally;
             else if (key == "log") s.log = v == "1" || v == "on";
             else if (key == "magnifykey") {
                 if (v == "off" || v == "none") s.magnify_key = 0;
@@ -82,7 +89,7 @@ namespace CSR
     }
 
     // ---- Texts. The game draws <button=...> as the picture of that button, for the pad or the keyboard in use. ----
-    constexpr const wchar_t* Directions[Sets + 1] = {L"", L"<button=up>", L"<button=right>", L"<button=down>", L"<button=left>"};
+    constexpr const wchar_t* Directions[Sets + 1] = {L"", L"<button=up>", L"<button=right>", L"<button=down>", L"<button=left>", L"<button=L2>", L"<button=R2>"};
 
     inline std::wstring RowLabel(int set, int row)
     {
@@ -92,7 +99,7 @@ namespace CSR
     inline std::wstring RowHelp(std::wstring own, int set, int row)
     {
         const std::wstring tag = L"<button=shortcut" + std::to_wstring(row + 1) + L">";
-        if (const size_t at = own.find(tag); at != std::wstring::npos) own.replace(at, tag.size(), L"<button=shortcut-menu> + " + RowLabel(set, row));
+        if (const size_t at = own.find(tag); at != std::wstring::npos) own.replace(at, tag.size(), (set > 4 ? L"" : L"<button=shortcut-menu> + ") + RowLabel(set, row));
         return own;
     }
     // "<button=L1><button=R1> Change Category" without its L1

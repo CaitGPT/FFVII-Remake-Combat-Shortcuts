@@ -38,6 +38,20 @@ The row labels are made of the game's own button pictures, so they follow the co
 
 The mod finds each function by the shape of its code, not by a fixed address, and stays off if it can't find one.
 
+## 1.1.0: a tap and a hold
+
+A player asked for shortcuts on L2 and R2. A tap already opens an ally's command menu, so the mod waits a fifth of a second: let go, and the game gets its tap. Keep
+holding, and the mod presses the buttons the game already has for this, L1 and then L2, until the list shows that ally. Three things went wrong in
+the real game first. The list sometimes went one ally too far, because a press was still under way when the right one came up. On the keyboard, a number key pressed quickly used
+Cloud's shortcut. And with the trigger and a face button in the very same frame, Cloud used the button himself, because the game asks for its list button first.
+
+## 1.1.0: when another mod was there first
+
+Mar123 told us the mod stayed off beside a local co-op mod. That mod replaces the first bytes of the function that draws the list, and it does so before ours looks. Ours
+searched the game's memory, no longer found the function, and stopped. It now searches the game's file on disk, where nothing is changed, and if it finds
+another mod's jump at a function, it runs first and passes the call on. We tested this in the game with a small mod of our own that does the same thing first.
+The co-op mod itself didn't start on the Epic version, so we haven't seen the two together.
+
 ## What we tested
 
 Claude played the Epic version from a save with everything unlocked, with a controller and then with the keyboard.
@@ -52,4 +66,7 @@ The real game corrected us four times. L3 did nothing in the first version. The 
 the limit break row, though the button worked there. And Fire turned grey in a set, which looked like our fault: it is the game's own rule for
 a spell with Magnify on and no link to the Magnify Materia.
 
-Not tested: the Steam version, controllers that aren't seen as an Xbox controller, and targeting on the D-pad with L1 held.
+For 1.1.0 we played it again on the Epic version, with the keyboard and with a controller: taps and holds, casting and choosing a target, while guarding and after an
+attack, with an ally knocked out, all three settings, and Yuffie and Sonon.
+
+Not tested: the Steam version, a second player in local co-op, controllers that aren't seen as an Xbox controller, and targeting on the D-pad with L1 held.

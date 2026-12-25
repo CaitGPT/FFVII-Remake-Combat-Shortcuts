@@ -20,7 +20,9 @@ namespace CSR::Detour
         uintptr_t target = 0;
         size_t length = 0;          // bytes overwritten at the entry
         uint8_t saved[16]{};
-        uint8_t* trampoline = nullptr;
+        uint8_t* trampoline = nullptr;  // what was at the entry before this hook: the game's function, or another mod's hook
+        uint8_t* game = nullptr;        // the game's own function, past any other mod's hook at the entry
+        bool shared = false;            // another mod's hook was there first; it still runs, after this one
         bool installed = false;
     };
 
@@ -78,19 +80,36 @@ namespace CSR::Detour
         }
     };
 
-    // Hooks `target`, whose first bytes must be exactly `entry` (hex, no wildcards) and whose first `length` bytes are
+    // Where a jump at `at` goes (another mod's hook): E9 rel32, or FF 25 with its address. 0 if there is no jump.
+    inline uintptr_t JumpAt(uintptr_t at)
+    {
+        const auto* p = reinterpret_cast<const uint8_t*>(at);
+        int32_t d;
+        if (p[0] == 0xE9) { memcpy(&d, p + 1, 4); return at + 5 + d; }
+        if (p[0] != 0xFF || p[1] != 0x25) return 0;
+        memcpy(&d, p + 2, 4);
+        uintptr_t to; memcpy(&to, reinterpret_cast<const void*>(at + 6 + d), 8);
+        return to;
+    }
+
+    // Hooks `target`, whose first bytes are `entry` in the game's EXE (hex, no wildcards), of which `length` bytes are
     // whole, position-independent instructions (length >= 5). `*original` receives the trampoline.
+    // If another mod has a jump at the entry, this hook goes in front of it and `*original` leads to theirs.
     inline std::string Install(Hook& h, Page& page, uintptr_t target, const char* entry, size_t length, void* hook, void** original)
     {
         if (length < 5 || length > sizeof(h.saved)) return "bad length";
-        if (!Scan::At(target, entry)) return "entry bytes differ";
+        const std::vector<int> clean = Scan::Parse(entry);
+        if (clean.size() < length) return "bad entry";
+        const uintptr_t other = Scan::At(target, entry) ? 0 : JumpAt(target);
+        if (!other && !Scan::At(target, entry)) return "changed by another mod";
         if (!page.base) {
             page.base = AllocNear(target);
             if (!page.base) return "no memory near the game";
         }
         uint8_t* stub = page.Take(14);
         uint8_t* tramp = page.Take(length + 5);
-        if (!stub || !tramp) return "stub page full";
+        uint8_t* past = other ? page.Take(14) : nullptr;
+        if (!stub || !tramp || (other && !past)) return "stub page full";
         if (!Reach(target + 5, uintptr_t(stub)) || !Reach(uintptr_t(tramp) + length + 5, target + length))
             return "stub page out of reach";
 
@@ -100,16 +119,24 @@ namespace CSR::Detour
         memcpy(stub + 6, &to, 8);
         // trampoline: the original first instructions, then jmp back
         memcpy(h.saved, reinterpret_cast<const void*>(target), length);
-        memcpy(tramp, h.saved, length);
+        for (size_t i = 0; i < length; ++i) tramp[i] = uint8_t(clean[i]);
         tramp[length] = 0xE9;
         const int32_t back = int32_t(intptr_t(target + length) - intptr_t(uintptr_t(tramp) + length + 5));
         memcpy(tramp + length + 1, &back, 4);
+        if (other) {
+            memcpy(past, stub, 6);
+            memcpy(past + 6, &other, 8);
+        }
         FlushInstructionCache(GetCurrentProcess(), page.base, 0x1000);
 
         h.target = target;
         h.length = length;
-        h.trampoline = tramp;
-        *original = tramp;
+        // A long jump (FF 25 and its address inline) covers more of the function than `length`: then only their way leads to the game's
+        const bool long_jump = other && h.saved[0] == 0xFF;
+        h.shared = other != 0;
+        h.trampoline = other ? past : tramp;
+        h.game = long_jump ? past : tramp;
+        *original = h.trampoline;
         // the entry: jmp stub, then int3 padding up to `length`
         uint8_t patch[16];
         memset(patch, 0xCC, sizeof(patch));

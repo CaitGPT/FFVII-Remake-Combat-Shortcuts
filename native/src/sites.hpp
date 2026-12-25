@@ -13,6 +13,10 @@ namespace CSR
         uintptr_t held = 0;         // (key, controller): is it held
         uintptr_t save = 0;         // where the pointer to the game's state is kept
         uintptr_t key[5]{};         // up, right, down, left at 1 to 4
+        uintptr_t ally_key[3]{};    // the ally on the left and on the right (L2, R2) at 1 and 2
+        uintptr_t ally_asked[3]{};  // where Input goes on after asking for them with no menu open
+        uintptr_t face[4]{};        // the four shortcut buttons, as the open list reads them
+        uintptr_t party = 0;        // (): the party; the character in play at +233
         // the Battle Settings screen
         uintptr_t ability = 0;      // (out name, member, place): the shortcut as the screen shows it
         uintptr_t magnify = 0;      // (member, place): its Magnify mark
@@ -85,6 +89,19 @@ namespace CSR
         s.held = Rel(at[4] + 10, 1, 5);
         for (int i : {34, 55}) if (Rel(at[3] + i, 1, 5) != s.pressed) return "the pad keys are read in different ways";
 
+        const uintptr_t right = Scan::FirstIn(s.input, 0x1000, "84 C0 74 55 44 39 AF A0 03 00 00 74 ??");
+        const uintptr_t left = Scan::FirstIn(s.input, 0x1000, "84 C0 0F 84 ?? ?? ?? ?? 44 38 AF 7C 02 00 00 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 B8 33 02 00 00 05");
+        if (!left || !right || Rel(left - 5, 1, 5) != s.pressed || Rel(right - 5, 1, 5) != s.pressed) return "the ally buttons were not found";
+        s.ally_asked[1] = left; s.ally_asked[2] = right;
+        s.ally_key[1] = Rel(left - 12, 3, 7); s.ally_key[2] = Rel(right - 12, 3, 7);
+        s.party = Rel(left + 21, 1, 5);
+        const char* faces[4] = {"48 8B 87 78 03 00 00 44 89 60 34", "48 8B 87 78 03 00 00 44 89 60 38", "48 8B 87 78 03 00 00 44 89 60 3C", "48 8B 87 78 03 00 00 44 89 60 40"};
+        for (int i = 0; i < 4; ++i) {
+            const uintptr_t f = Scan::FirstIn(s.input, 0x1000, faces[i]);
+            if (!f || Rel(f - 9, 1, 5) != s.pressed) return "the shortcut buttons were not found";
+            s.face[i] = Rel(f - 16, 3, 7);
+        }
+
         s.set = at[2]; s.ability = at[5]; s.magnify = at[6]; s.focus = at[7]; s.open = at[8]; s.key_down = at[9]; s.localise = at[11];
         s.labels = Rel(at[10] + 5, 3, 7);
         s.copy = Rel(at[10] + 29, 1, 5);
@@ -116,6 +133,18 @@ namespace CSR
         s.sound_name = Rel(play + 13, 3, 7);
         s.sound = Rel(play + 34, 1, 5);
         s.next_key = Rel(l2 + 28, 3, 7) - 0x18;     // the keys lie L1, R1, L2, R2, 18 bytes each
+        return "";
+    }
+
+    // The places in the running game at `live`: looked up in its EXE on disk, or in memory if that can't be read
+    inline std::string FindLive(uintptr_t live, Sites& s)
+    {
+        const Scan::Clean clean(live);
+        if (!clean.base) return Find(live, s);
+        if (std::string e = Find(clean.base, s); !e.empty()) return e;
+        static_assert(sizeof(Sites) % sizeof(uintptr_t) == 0);
+        auto* at = reinterpret_cast<uintptr_t*>(&s);            // Sites holds addresses only
+        for (size_t i = 0; i < sizeof(Sites) / sizeof(uintptr_t); ++i) if (at[i]) at[i] += live - clean.base;
         return "";
     }
 }

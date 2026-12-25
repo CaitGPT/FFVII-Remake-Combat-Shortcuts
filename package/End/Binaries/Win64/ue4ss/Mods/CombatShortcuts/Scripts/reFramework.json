@@ -1,0 +1,43 @@
+{
+    "schemaVersion": 2,
+    "id": "caitgpt.combat-shortcuts-remake",
+    "name": "Combat Shortcuts",
+    "description": "More battle shortcuts on the D-pad, L2 and R2.",
+    "author": "CaitGPT",
+    "config": {
+        "file": "CombatShortcuts.ini",
+        "section": "CombatShortcuts"
+    },
+    "settings": [
+        {
+            "id": "Enabled",
+            "label": "More shortcuts",
+            "help": "Turn the extra battle shortcuts on or off.",
+            "default": true,
+            "apply": "live"
+        },
+        {
+            "id": "TriggerHold",
+            "label": "While L2/R2 is held",
+            "help": "Ally: that ally's shortcuts. Own: two more sets for the character you control, set in Battle Settings. Off: the game's own behaviour.",
+            "default": "Ally",
+            "choices": ["Ally", "Own", "Off"],
+            "apply": "live"
+        },
+        {
+            "id": "MagnifyKey",
+            "label": "Magnify key",
+            "help": "The keyboard key that turns Magnify on or off for the shortcuts shown. Pick one the game doesn't use in battle. On a controller it is L3.",
+            "default": "U",
+            "choices": ["off", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"],
+            "apply": "live"
+        },
+        {
+            "id": "Log",
+            "label": "Write a log",
+            "help": "Writes every button and set in battle to CombatShortcuts.log, for a bug report.",
+            "default": false,
+            "apply": "live"
+        }
+    ]
+}

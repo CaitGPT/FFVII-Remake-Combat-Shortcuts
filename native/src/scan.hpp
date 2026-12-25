@@ -40,6 +40,35 @@ namespace CSR::Scan
         return {nullptr, 0};
     }
 
+    // The EXE of `base` as it is on disk, laid out as in memory (read only). Another mod may have changed the running code before
+    // this one looks (seen 2026-12-24: a co-op mod with its own hook on Rebuild). `base` is 0 if the file is not that same build.
+    struct Clean
+    {
+        uintptr_t base = 0;
+        explicit Clean(uintptr_t live)
+        {
+            wchar_t path[2048];
+            const DWORD n = GetModuleFileNameW(reinterpret_cast<HMODULE>(live), path, 2048);
+            if (!n || n >= 2048) return;
+            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE) return;
+            if (HANDLE m = CreateFileMappingW(f, nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr)) {
+                view = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+                CloseHandle(m);
+            }
+            CloseHandle(f);
+            if (!view) return;
+            const auto nt = [](uintptr_t b) { return reinterpret_cast<const IMAGE_NT_HEADERS64*>(b + reinterpret_cast<const IMAGE_DOS_HEADER*>(b)->e_lfanew); };
+            const auto a = nt(live), b = nt(uintptr_t(view));
+            if (a->FileHeader.TimeDateStamp == b->FileHeader.TimeDateStamp && a->OptionalHeader.SizeOfImage == b->OptionalHeader.SizeOfImage) base = uintptr_t(view);
+        }
+        ~Clean() { if (view) UnmapViewOfFile(view); }
+        Clean(const Clean&) = delete;
+        Clean& operator=(const Clean&) = delete;
+    private:
+        void* view = nullptr;
+    };
+
     // The one place in .text where the pattern matches (an absolute address), or 0 for none; `count` says how many
     // matched (0, 1 or 2 for "more than one").
     inline uintptr_t UniqueInText(uintptr_t base, const char* pattern, int* count = nullptr)

@@ -4,12 +4,14 @@
 //   hold L1 + hold a direction  set 1 (up), 2 (right), 3 (down) or 4 (left)
 //   L1 + a quick D-pad tap      still reaches the game when the direction is let go
 //   L3 (or U) while L1 is held  Magnify on or off for the shortcuts shown, until L1 is let go
+//   hold L2 or R2 (no menu)     that ally's shortcut list, or set 5 or 6 of the character in play (TriggerHold); a tap opens the ally's command menu, as before
 //   Battle Settings             R1 shows the next set; everything else on that screen works on the set shown
 //
 // How: the game builds its shortcut entries from the save in one function (Rebuild). For a set, the ids and Magnify marks are put
 // there for the length of that one call and taken out straight after, on the same thread, so the save never keeps them. Battle Settings
 // reads and changes shortcuts through three functions; while a set is shown there, those work on the mod's own file instead.
 #include <Windows.h>
+#include <intrin.h>
 #include <atomic>
 #include <condition_variable>
 #include <cstdarg>
@@ -29,7 +31,7 @@
 
 namespace CSR
 {
-    constexpr const char* Version = "1.0.0";
+    constexpr const char* Version = "1.1.0";
     std::filesystem::path dir;
 
     // ---- Log, written by its own thread ----
@@ -62,6 +64,7 @@ namespace CSR
     Store store;                                    // read before the hooks go in; the game thread's alone after that
     std::atomic<bool> on{false};
     std::atomic<char> magnify_key{0};
+    std::atomic<Hold> hold{Hold::Off};
     std::string ReadAll(const wchar_t* name)
     {
         std::ifstream f(dir / name, std::ios::binary);
@@ -87,16 +90,23 @@ namespace CSR
 
     // ---- The game ----
     using InputFn = void (*)(uint8_t* menu);
-    using RebuildFn = void (*)(uint8_t* page);
+    using RebuildFn = void (*)(uint8_t* page, uint64_t);
     using KeyFn = bool (*)(const void* key, void* controller);
     InputFn input{}; RebuildFn rebuild{}; KeyFn pressed{}, held{};
     Sites sites; Detour::Page page; Detour::Hook hooks[9];
 
     // The game thread only, from here on
     Logic logic;
+    AllyHold ally;
+    int ally_took = 0;                              // the side whose press was taken from the game in this frame
+    bool ally_idle = false;
+    const void* list_key = nullptr;                 // the game's own shortcut button, while Input runs
     bool in_input = false, l1 = false;
+    uint8_t* input_menu = nullptr;                  // the menu Input runs for
     void* controller = nullptr; bool have_controller = false;
     uint8_t* last_page = nullptr;
+    uint64_t last_arg = 0;
+    uint8_t* own_menu = nullptr;                    // the game's own combat menu; a co-op mod makes one more for each further player
     DWORD game_thread = 0;
 
     template <class T> T& At(void* p, size_t o) { return *reinterpret_cast<T*>(static_cast<uint8_t*>(p) + o); }
@@ -115,11 +125,11 @@ namespace CSR
         const uint64_t* name = reinterpret_cast<const uint64_t* (*)(int32_t)>(sites.id_name)(id);
         return name && reinterpret_cast<bool (*)(uint64_t)>(sites.can_magnify)(*name);
     }
-    void OnRebuild(uint8_t* p)
+    // Build the list at `p` with the set shown, by `build`
+    void Build(uint8_t* p, uint64_t arg, RebuildFn build)
     {
-        last_page = p;
         uint8_t* block = (logic.shown || logic.flip_shown) && GetCurrentThreadId() == game_thread ? Block() : nullptr;
-        if (!block) return rebuild(p);
+        if (!block) return build(p, arg);
         uint8_t* own = block + 0xEC30;
         uint8_t kept[Members * 0x30];
         memcpy(kept, own, sizeof kept);
@@ -129,8 +139,18 @@ namespace CSR
                 if (logic.shown) { r[i] = 0; At<int32_t>(r, 0x18 + i * 4) = store.id[m][logic.shown][i]; r[0x12 + i] = store.magnify[m][logic.shown][i]; }
                 if (logic.flip_shown && CanMagnify(At<int32_t>(r, 0x18 + i * 4))) r[0x12 + i] ^= 1;
             }
-        rebuild(p);
+        build(p, arg);
         memcpy(own, kept, sizeof kept);
+    }
+    // A co-op mod builds every player's list from its own hook here, and ours leads to it: it must see the game's four, never the set shown
+    RebuildFn GameRebuild() { return hooks[0].shared ? reinterpret_cast<RebuildFn>(hooks[0].game) : rebuild; }
+    void OnRebuild(uint8_t* p, uint64_t arg)
+    {
+        if (hooks[0].shared && own_menu && p != own_menu + 0x38) return rebuild(p, arg);
+        last_page = p; last_arg = arg;
+        if (!hooks[0].shared) return Build(p, arg, rebuild);
+        rebuild(p, arg);
+        if (logic.shown || logic.flip_shown) Build(p, arg, GameRebuild());
     }
 
     // ---- Texts and widgets ----
@@ -275,7 +295,7 @@ namespace CSR
         const uint8_t state = At<uint8_t>(screen, 0x430);       // 1 choosing a character, 2 the rows, 3 and up a list of abilities
         if (on && state == 2 && At<uint64_t>(event, 0x20) == *reinterpret_cast<uint64_t*>(sites.next_key) && !At<uint8_t>(event, 0x10)) {
             const int64_t t = Ticks();
-            Show(screen, (setup_set + 1) % (Sets + 1));
+            Show(screen, NextPage(setup_set, hold));
             OnFocus(screen, At<int>(screen, 0x47C));
             Sound();
             DetailF("Battle Settings: set %d shown, %lld us", setup_set, Micro(Ticks() - t));
@@ -291,11 +311,44 @@ namespace CSR
     }
 
     // ---- Battle ----
+    // In INTERmission Yuffie's L2 is not an ally's menu, so it stays the game's
+    bool AllyFree(int s) { return s != 1 || reinterpret_cast<uint8_t* (*)()>(sites.party)()[0x233] != 5; }
+    // Is the shortcut list open at another member than the one in play?
+    bool AtAlly(uint8_t* menu) { const int shown = At<int>(menu, 0x30); return shown >= 0 && shown != At<int>(menu, 0x28); }
     bool OnPressed(const void* key, void* c)
     {
+        const auto at = reinterpret_cast<uintptr_t>(_ReturnAddress());
         if (in_input) {
             controller = c; have_controller = true;
             const auto k = reinterpret_cast<uintptr_t>(key);
+            if (key == list_key) {                              // asked with no menu open, before everything else
+                ally_idle = true;
+                const bool can = on && hold != Hold::Off && !ally.side && !ally.pass;
+                if (can || (ally.side && !ally.held)) for (uintptr_t f : sites.face) if (pressed(reinterpret_cast<const void*>(f), c)) {
+                    // Both in one frame: the game takes the shortcut button first, for the character in play. So start here.
+                    if (can) for (int s = 1; s <= 2; ++s)
+                        if (pressed(reinterpret_cast<const void*>(sites.ally_key[s]), c) && AllyFree(s)) {
+                            ally.Press(s, true, GetTickCount64(), true, hold == Hold::Own);
+                            ally_took = s;
+                            break;
+                        }
+                    if (ally.side) ally.Early();
+                    break;
+                }
+                if (ally.Force()) return true;
+            }
+            for (int s = 1; s <= 2; ++s)
+                if (k == sites.ally_key[s]) {
+                    if (at == sites.ally_asked[s]) {
+                        const bool really = pressed(key, c);
+                        const bool told = ally.Press(s, really, GetTickCount64(), on && hold != Hold::Off && AllyFree(s), hold == Hold::Own);
+                        if (really && !told) ally_took = s;
+                        return told;
+                    }
+                    if (ally_took == s) return false;       // asked again further on in the same frame
+                    if (l1 && ally.Next(s, AtAlly(input_menu))) return true;
+                    if (ally.Base() && ally.side != s) return false;    // the list is the character's own: no going to an ally
+                }
             for (int i = 1; i <= 4; ++i)
                 if (k == sites.key[i]) {
                     if (logic.pass == i) return true;
@@ -330,9 +383,9 @@ namespace CSR
             if (!get) return false;
         }
         State st{};
-        if (opened) {                       // the pad whose L1 is held; asking an empty place is slow, so only now
+        if (opened) {                       // the pad whose L1, L2 or R2 is held; asking an empty place is slow, so only now
             pad = 4;
-            for (DWORD i = 0; i < 4 && pad == 4; ++i) if (get(i, &st) == 0 && (st.buttons & 0x0100)) pad = i;
+            for (DWORD i = 0; i < 4 && pad == 4; ++i) if (get(i, &st) == 0 && ((st.buttons & 0x0100) || st.rest[0] > 30 || st.rest[1] > 30)) pad = i;
             was = true;                     // already down when L1 went down: not a press
         }
         if (pad == 4 || get(pad, &st) != 0) return false;
@@ -355,7 +408,19 @@ namespace CSR
     void OnInput(uint8_t* menu)
     {
         game_thread = GetCurrentThreadId();
+        if (hooks[0].shared) {              // the game's own menu asks before any other can exist
+            if (!own_menu) { own_menu = menu; DetailF("the game's own menu is at %p", menu); }
+            if (menu != own_menu) {
+                static bool said = false;
+                if (!said) { said = true; LogF("another player's menu at %p: left as it is", menu); }
+                return input(menu);
+            }
+        }
         have_controller = false;
+        ally_took = 0; ally_idle = false;
+        const uint8_t* keys = At<uint8_t*>(menu, 0x558);
+        list_key = keys && At<int>(menu, 0x560) > 1 ? keys + 0x18 : nullptr;
+        input_menu = menu;
         in_input = true;
         input(menu);
         in_input = false;
@@ -366,6 +431,32 @@ namespace CSR
         const int n = At<int>(menu, 0x380);
         const bool was = l1;
         l1 = have_controller && a && n > 0x18 && a[6] == 1;
+        int* table = At<int*>(menu, 0x378);
+        // The same with the ally button in one frame: the game has opened the character's list and wants to go on from it
+        if (l1 && !was && !ally.side && !ally.pass && on && hold != Hold::Off)
+            for (int s = 1; s <= 2; ++s)
+                if (table[s + 1] && AllyFree(s) && (table[13] || table[14] || table[15] || table[16])) {
+                    ally.Press(s, true, GetTickCount64(), true, hold == Hold::Own);
+                    ally_took = s; table[s + 1] = 0;
+                    break;
+                }
+        // On the keyboard 1 to 4 open the list by themselves (the game reads them as its shortcut button held), so the check in OnPressed is not reached
+        if (l1 && ally.side && !ally.held) for (int o = 0x34; o <= 0x40; o += 4) if (table[o / 4]) { ally.Early(); break; }
+        if (l1 && ally.Drop()) for (int o = 0x34; o <= 0x44; o += 4) if (table[o / 4]) { ally.Keep(o); table[o / 4] = 0; }
+        const int base = ally.Base();               // before the step: in the frame it is let go, the list is still up
+        if (ally.side || ally.pass) {
+            const int side = ally.side, shown = At<int>(menu, 0x30);
+            const bool held_was = ally.held, there_was = ally.there;
+            AllyFrame g{on && hold != Hold::Off, have_controller, ally_idle || l1, false, l1, AtAlly(menu), GetTickCount64()};
+            if (side && have_controller) { const void* k = reinterpret_cast<const void*>(sites.ally_key[side]); g.down = held(k, controller) || (ally_took == side); }
+            ally.Step(g);
+            if (ally.there && !there_was && !ally.own) table[side + 1] = 0;     // arrived: a press still under way would go past the ally
+            if (const int o = ally.Use(); o && l1) { table[o / 4] = 1; DetailF("ally button %d: the early press %X is used", side, o); }
+            if (ally.pass) DetailF("ally button %d: a tap, goes to the game", ally.pass);
+            else if (side && !ally.side) DetailF("ally button %d: %s", side, there_was ? "let go" : held_was ? (g.down ? "no ally's list" : "let go early") : "dropped");
+            else if (ally.held && !held_was) DetailF("ally button %d: held", side);
+            else if (ally.there && !there_was) DetailF("ally button %d: list of place %d after %d tries", side, shown, ally.tries);
+        }
 
         static int seen[0x40]{};
         if (details && have_controller && a && n <= 0x40 && memcmp(seen, a, n * 4) != 0) {   // what the menu took from the buttons
@@ -378,7 +469,7 @@ namespace CSR
         const int waiting = At<int>(menu, 0x534);
         if (waiting != waiting_was) { DetailF("press waiting: %d", waiting); waiting_was = waiting; }
 
-        Frame f{on, l1, {}, {}, false, false, waiting >= 0, GetTickCount64()};
+        Frame f{on, l1, {}, {}, false, false, waiting >= 0, GetTickCount64(), base};
         if (l1) {
             for (int i = 1; i <= 4; ++i) {
                 const void* k = reinterpret_cast<const void*>(sites.key[i]);
@@ -398,7 +489,7 @@ namespace CSR
             uint8_t* p = menu + 0x38;
             if (last_page && last_page != p) LogF("NOT applied: the list is at %p, the menu's at %p", last_page, p);
             else {
-                OnRebuild(p);
+                Build(p, last_arg, GameRebuild());
                 At<int>(menu, 0x168) = -1;      // as the game does after a change: draw the list again
                 ShowTitle(p, logic.shown);
                 if (details) LogF("shown: set %d%s, %lld us%s", logic.shown, logic.flip_shown ? ", Magnify flipped" : "", Micro(Ticks() - t1), Entries(p).c_str());
@@ -414,7 +505,7 @@ namespace CSR
     std::string Start()
     {
         const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        if (std::string e = Find(base, sites); !e.empty()) return e;
+        if (std::string e = FindLive(base, sites); !e.empty()) return e;
         held = reinterpret_cast<KeyFn>(sites.held);
         // Pressed last: it runs everywhere, but does nothing of ours until Input is in.
         const struct { uintptr_t at; const char* entry; size_t n; void* mine; void** original; const char* name; } all[] = {
@@ -433,6 +524,7 @@ namespace CSR
                 for (auto& h : hooks) Detour::Remove(h);
                 return std::string(all[i].name) + ": " + e;
             }
+            else if (hooks[i].shared) LogF("%s: another mod uses it too; both run", all[i].name);
         return "";
     }
     void Watch()                                    // the settings, read again when the file changes, and the saving
@@ -444,13 +536,25 @@ namespace CSR
             if (first || (!e && t != was)) {
                 was = t;
                 const Settings s = ParseSettings(ReadAll(L"CombatShortcuts.ini"));
-                on = s.enabled; magnify_key = s.magnify_key; details = s.log;
-                LogF("settings: %s, Magnify key %c", s.enabled ? "on" : "off", s.magnify_key ? s.magnify_key : '-');
+                on = s.enabled; magnify_key = s.magnify_key; hold = s.hold; details = s.log;
+                LogF("settings: %s, Magnify key %c, holding L2/R2: %s", s.enabled ? "on" : "off", s.magnify_key ? s.magnify_key : '-', s.hold == Hold::Off ? "off" : s.hold == Hold::Own ? "own" : "ally");
             }
             std::string text;
             { std::unique_lock l(save_mutex); save_wake.wait_for(l, std::chrono::seconds(1), [] { return !save_text.empty(); }); text.swap(save_text); }
             if (!text.empty()) SaveNow(text);
         }
+    }
+    // The mod could not start: said once on the screen, from a thread of its own, so the game goes on. Not for a player who switched the mod off.
+    void Notice(const std::string& why)
+    {
+        if (!ParseSettings(ReadAll(L"CombatShortcuts.ini")).enabled) return;
+        const bool other = why.find("another mod") != std::string::npos;
+        std::wstring text = other ? L"Combat Shortcuts is off, because another mod has changed the same part of the game."
+                                  : L"Combat Shortcuts is off, because it didn't find what it needs in this version of the game.";
+        text += L"\n\nThe game plays as usual, with its own four shortcuts. Your extra shortcuts are kept.\n\n"
+                L"To help us fix it, send us this file and the names of your other mods:\n" + (dir / L"CombatShortcuts.log").wstring() +
+                L"\n\nTo stop this message, set Enabled = 0 in CombatShortcuts.ini, in the same folder.";
+        std::thread([text] { MessageBoxW(nullptr, text.c_str(), L"Combat Shortcuts", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND); }).detach();
     }
     bool started = false;
 }
@@ -473,6 +577,7 @@ extern "C" __declspec(dllexport) int cs_start(void*)
     const std::string why = Start();
     LogF(why.empty() ? "ready: 9 hooks in" : "off: %s", why.c_str());
     if (why.empty()) std::thread(Watch).detach();
+    else Notice(why);
     return 0;
 }
 BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID) { return TRUE; }

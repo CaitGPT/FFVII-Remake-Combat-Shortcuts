@@ -1,8 +1,9 @@
 # Combat Shortcuts for FINAL FANTASY VII REMAKE INTERGRADE
 
-Twenty combat shortcuts for each character instead of four, and Magnify from a shortcut.
+Twenty combat shortcuts for each character instead of four, your allies' shortcuts at a hold, and Magnify from a shortcut.
 
 - **Hold L1 (LB)** for the game's own four. **Hold a D-pad direction as well** for one of four more sets, drawn by the game's own list.
+- **Hold L2 or R2** for that ally's shortcuts. A quick tap opens the ally's command menu, as before. Or make them two more sets for the character you control.
 - **L3** while L1 is held turns Magnify on or off for the shortcuts shown.
 - **Battle Settings** has a page for each set: R1 (RB) goes to the next.
 - Your other controls stay as they are. A quick tap of the D-pad still changes character.

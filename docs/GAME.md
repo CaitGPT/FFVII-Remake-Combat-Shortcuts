@@ -16,6 +16,9 @@ Places 4, 1, 5, 2 are Square, Triangle, Circle, Cross. The next member follows d
 | `13C4A80(page)` | builds the shortcut entries of the party from the save; `menu + 0x168 = -1` then draws them again |
 | `1412250`, `14121C0` `(key, controller)` | went down this frame; is held. Only keys the game uses have a state: L3 has none |
 
+L2 and R2: `141C7B0` asks for them at three places. No menu open: that ally's command menu (after `141D09D` right, `141D105` left; only these are held back).
+Shortcut list open: the member shown, `menu + 0x30`, moves on. Inside a menu: the member changes. Yuffie's L2 with Sonon is asked for elsewhere (`870A80`, `871360`).
+
 ## Battle Settings (`EndMainBattleSettingMenu`)
 
 | Address | Does |
